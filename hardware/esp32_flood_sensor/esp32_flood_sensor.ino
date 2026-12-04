@@ -1,135 +1,407 @@
-// FloodGuard four-switch ESP32 firmware.
-// Switch wiring: each switch connects its GPIO pin to GND when activated.
-// INPUT_PULLUP is used, so LOW means ON/active.
-// The switch array is ordered bottom-to-top: Tide, Yellow, Orange, Red.
+
+/*
+  FLOODGUARD - FOUR LEVEL FLOOD DETECTION SYSTEM
+
+  Hardware:
+  1. ESP32
+  2. Four Float Switches
+  3. 16x2 I2C LCD
+
+  Alert levels:
+  0 = Normal
+  1 = Tide Alert
+  2 = Yellow Level
+  3 = Orange Level
+  4 = Red Level
+
+  Switch wiring:
+  GPIO pin <----> Float Switch <----> GND
+
+  Uses INPUT_PULLUP:
+  HIGH = Switch activated
+  LOW  = Switch inactive
+*/
 
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 
-const char* WIFI_SSID = "YOUR_WIFI_NAME";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
-const char* API_URL = "http://YOUR_COMPUTER_LAN_IP:5000/api/v1/telemetry";
-const char* SENSOR_ID = "YOUR_REGISTERED_SENSOR_ID";
-const char* DEVICE_KEY = "YOUR_REGISTERED_DEVICE_KEY";
+// ==========================================
+// 1. WIFI CONFIGURATION
+// ==========================================
 
-// ESP32 GPIO mapping (bottom-most switch first).
-const uint8_t SWITCH_PINS[4] = {13, 14, 27, 26};
-const uint8_t LCD_SDA_PIN = 21;
-const uint8_t LCD_SCL_PIN = 22;
-const uint8_t LCD_ADDRESS = 0x27; // Change to 0x3F if that is your LCD backpack address.
+const char* WIFI_SSID = "";
+const char* WIFI_PASSWORD = "";
+
+// ==========================================
+// 2. FLOODGUARD BACKEND CONFIGURATION
+// ==========================================
+
+// Use your computer's LAN IPv4 address.
+// Example: http://192.168.1.20:5000/api/v1/telemetry
+
+const char* API_URL =
+  "http://YOUR LAN ADDRESS:5000/api/v1/telemetry";
+
+const char* SENSOR_ID = "";
+
+const char* DEVICE_KEY = "";
+
+// ==========================================
+// 3. FLOAT SWITCH GPIO PINS
+// ==========================================
+
+// Bottom to top order:
+// Tide -> Yellow -> Orange -> Red
+
+#define TIDE_PIN    13
+#define YELLOW_PIN  14
+#define ORANGE_PIN  27
+#define RED_PIN     26
+
+const int SWITCH_PINS[4] = {
+  TIDE_PIN,
+  YELLOW_PIN,
+  ORANGE_PIN,
+  RED_PIN
+};
+
+// ==========================================
+// 4. LCD CONFIGURATION
+// ==========================================
+
+#define LCD_SDA 21
+#define LCD_SCL 22
+
+#define LCD_ADDRESS 0x27
 
 LiquidCrystal_I2C lcd(LCD_ADDRESS, 16, 2);
-int lastDisplayedLevel = -1;
-unsigned long lastPostAt = 0;
-const unsigned long POST_INTERVAL_MS = 5000;
 
-float readWaterLevelMeters() {
-  // Replace this placeholder with your calibrated water-level sensor reading.
-  // The four physical switches determine the displayed flood level in this sketch.
-  return 0.0f;
-}
+// Change to 0x3F if your LCD uses that address.
+
+// ==========================================
+// 5. TIMING CONFIGURATION
+// ==========================================
+
+unsigned long lastPostAt = 0;
+
+const unsigned long POST_INTERVAL = 5000;
+
+// ==========================================
+// 6. GLOBAL VARIABLES
+// ==========================================
+
+int currentLevel = 0;
+int lastDisplayedLevel = -1;
+
+// Switch reading stabilization
+const int SAMPLE_COUNT = 5;
+const int SAMPLE_DELAY = 5;
+
+// ==========================================
+// 7. READ FLOAT SWITCHES
+// ==========================================
 
 int readSwitchLevel() {
+
   int activeLevel = 0;
-  for (int index = 0; index < 4; index++) {
-    if (digitalRead(SWITCH_PINS[index]) == LOW) {
-      // The highest active switch wins if multiple switches are ON.
-      activeLevel = index + 1;
+
+  for (int i = 0; i < 4; i++) {
+
+    int activeSamples = 0;
+
+    for (int j = 0; j < SAMPLE_COUNT; j++) {
+
+      // REVERSED ACTIVATION LOGIC:
+      // HIGH = Switch activated
+      // LOW  = Switch inactive
+
+      if (digitalRead(SWITCH_PINS[i]) == HIGH) {
+        activeSamples++;
+      }
+
+      delay(SAMPLE_DELAY);
+    }
+
+    // Consider switch active if most samples are HIGH.
+
+    bool switchActive = (activeSamples >= 3);
+
+    if (switchActive) {
+
+      // Highest active switch wins.
+
+      activeLevel = i + 1;
     }
   }
+
   return activeLevel;
 }
 
-const char* statusLabel(int level) {
+// ==========================================
+// 8. ALERT STATUS
+// ==========================================
+
+const char* getStatus(int level) {
+
   switch (level) {
-    case 1: return "Tide Alert";
-    case 2: return "Yellow Level";
-    case 3: return "Orange Level";
-    case 4: return "Red Level";
-    default: return "Normal";
+
+    case 1:
+      return "Tide Alert";
+
+    case 2:
+      return "Yellow Level";
+
+    case 3:
+      return "Orange Level";
+
+    case 4:
+      return "Red Level";
+
+    default:
+      return "Normal";
   }
 }
 
-void updateLcd(int level) {
-  if (level == lastDisplayedLevel) return;
+// ==========================================
+// 9. LCD DISPLAY
+// ==========================================
+
+void updateLCD(int level) {
+
+  if (level == lastDisplayedLevel) {
+    return;
+  }
+
   lastDisplayedLevel = level;
 
   lcd.clear();
+
   lcd.setCursor(0, 0);
-  lcd.print(statusLabel(level));
+  lcd.print(getStatus(level));
+
   lcd.setCursor(0, 1);
 
-  if (level == 4) {
-    lcd.print("EVACUATE NOW");
-  } else if (level == 3) {
-    lcd.print("Prepare to move");
-  } else if (level == 2) {
-    lcd.print("Stay prepared");
-  } else if (level == 1) {
-    lcd.print("Stay alert");
-  } else {
-    lcd.print("No switch active");
+  switch (level) {
+
+    case 1:
+      lcd.print("Stay alert");
+      break;
+
+    case 2:
+      lcd.print("Stay prepared");
+      break;
+
+    case 3:
+      lcd.print("Prepare to move");
+      break;
+
+    case 4:
+      lcd.print("EVACUATE NOW");
+      break;
+
+    default:
+      lcd.print("No switch active");
+      break;
   }
 }
 
+// ==========================================
+// 10. WIFI CONNECTION
+// ==========================================
+
 void connectWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    return;
+  }
+
+  Serial.println();
+  Serial.println("Connecting to WiFi...");
+
+  WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("Connecting to Wi-Fi");
-  while (WiFi.status() != WL_CONNECTED) {
+
+  unsigned long startAttempt = millis();
+
+  while (
+    WiFi.status() != WL_CONNECTED &&
+    millis() - startAttempt < 15000
+  ) {
+
     delay(500);
     Serial.print(".");
   }
-  Serial.println(" connected");
-  Serial.print("ESP32 IP: ");
-  Serial.println(WiFi.localIP());
+
+  if (WiFi.status() == WL_CONNECTED) {
+
+    Serial.println();
+    Serial.println("WiFi Connected!");
+
+    Serial.print("ESP32 IP: ");
+    Serial.println(WiFi.localIP());
+
+  } else {
+
+    Serial.println();
+    Serial.println("WiFi Connection Failed!");
+  }
 }
 
-void setup() {
-  Serial.begin(115200);
+// ==========================================
+// 11. SEND DATA TO FLOODGUARD
+// ==========================================
 
-  for (int index = 0; index < 4; index++) {
-    pinMode(SWITCH_PINS[index], INPUT_PULLUP);
+void sendTelemetry(int level) {
+
+  if (WiFi.status() != WL_CONNECTED) {
+
+    Serial.println("WiFi disconnected. Skipping upload.");
+
+    return;
   }
 
-  Wire.begin(LCD_SDA_PIN, LCD_SCL_PIN);
-  lcd.init();
-  lcd.backlight();
-  lcd.setCursor(0, 0);
-  lcd.print("FloodGuard");
-  lcd.setCursor(0, 1);
-  lcd.print("Starting...");
+  HTTPClient http;
 
-  connectWiFi();
+  http.begin(API_URL);
+
+  http.setTimeout(5000);
+
+  http.addHeader(
+    "Content-Type",
+    "application/json"
+  );
+
+  http.addHeader(
+    "X-Device-Key",
+    DEVICE_KEY
+  );
+
+  // Physical float switches determine the alert.
+  // No separate water-depth sensor is installed.
+
+  float waterLevel = 0.0;
+
+  String jsonData = "{";
+
+  jsonData += "\"sensor_id\":\"";
+  jsonData += SENSOR_ID;
+  jsonData += "\",";
+
+  jsonData += "\"water_level_m\":";
+  jsonData += String(waterLevel, 3);
+  jsonData += ",";
+
+  jsonData += "\"switch_level\":";
+  jsonData += String(level);
+
+  jsonData += "}";
+
+  Serial.println();
+  Serial.println("Sending FloodGuard Telemetry:");
+
+  Serial.println(jsonData);
+
+  int responseCode = http.POST(jsonData);
+
+  if (responseCode > 0) {
+
+    Serial.print("HTTP Response: ");
+    Serial.println(responseCode);
+
+    Serial.print("Server Response: ");
+    Serial.println(http.getString());
+
+  } else {
+
+    Serial.print("HTTP Error: ");
+    Serial.println(http.errorToString(responseCode));
+  }
+
+  http.end();
 }
 
+// ==========================================
+// 12. SETUP
+// ==========================================
+
+void setup() {
+
+  Serial.begin(115200);
+
+  Serial.println();
+  Serial.println("==============================");
+  Serial.println(" FLOODGUARD SYSTEM STARTING");
+  Serial.println("==============================");
+
+  // Configure float switches.
+
+  for (int i = 0; i < 4; i++) {
+
+    pinMode(SWITCH_PINS[i], INPUT_PULLUP);
+  }
+
+  // Initialize I2C LCD.
+
+  Wire.begin(LCD_SDA, LCD_SCL);
+
+  lcd.init();
+  lcd.backlight();
+
+  lcd.setCursor(0, 0);
+  lcd.print("FLOODGUARD");
+
+  lcd.setCursor(0, 1);
+  lcd.print("Starting System");
+
+  delay(2000);
+
+  // Connect WiFi.
+
+  connectWiFi();
+
+  lcd.clear();
+
+  lcd.setCursor(0, 0);
+  lcd.print("System Ready");
+
+  delay(1000);
+
+  Serial.println("System Initialized!");
+}
+
+// ==========================================
+// 13. MAIN LOOP
+// ==========================================
+
 void loop() {
-  const int switchLevel = readSwitchLevel();
-  const float waterLevel = readWaterLevelMeters();
 
-  updateLcd(switchLevel);
+  // Read the highest active float switch.
 
-  if (millis() - lastPostAt >= POST_INTERVAL_MS) {
+  currentLevel = readSwitchLevel();
+
+  // Update LCD immediately when state changes.
+
+  updateLCD(currentLevel);
+
+  // Display current status in Serial Monitor.
+
+  Serial.print("Current Status: ");
+  Serial.print(getStatus(currentLevel));
+
+  Serial.print(" | Switch Level: ");
+  Serial.println(currentLevel);
+
+  // Send telemetry every 5 seconds.
+
+  if (millis() - lastPostAt >= POST_INTERVAL) {
+
     lastPostAt = millis();
+
     connectWiFi();
 
-    if (WiFi.status() == WL_CONNECTED) {
-      HTTPClient http;
-      http.begin(API_URL);
-      http.addHeader("Content-Type", "application/json");
-      http.addHeader("X-Device-Key", DEVICE_KEY);
-
-      String body = String("{\"sensor_id\":\"") + SENSOR_ID +
-        "\",\"water_level_m\":" + String(waterLevel, 3) +
-        ",\"switch_level\":" + String(switchLevel) + "}";
-
-      const int responseCode = http.POST(body);
-      Serial.printf("Telemetry HTTP %d | status: %s | switch level: %d\n",
-                    responseCode, statusLabel(switchLevel), switchLevel);
-      http.end();
-    }
+    sendTelemetry(currentLevel);
   }
 
   delay(100);
